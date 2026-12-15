@@ -531,7 +531,7 @@ function stripPadding(data) {
   // New format: [0x0A][varint(outerLen)][varint(dataLen)][data][padding]
   if (data[0] === 0x0A) {
     let pos = 1;
-    // Read outer length (skip past it)
+    // Read outer length
     let outerLen = 0;
     let multiplier = 1;
     while (pos < data.length) {
@@ -541,17 +541,20 @@ function stripPadding(data) {
       multiplier *= 128;
       if (pos > 6) return data;
     }
-    // Read inner data length
+    // fieldEnd: all inner reads must stay within this boundary
+    const fieldEnd = pos + outerLen;
+    if (fieldEnd > data.length) return data;
+    // Read inner data length (within the field)
     let dataLen = 0;
     multiplier = 1;
-    while (pos < data.length) {
+    while (pos < fieldEnd) {
       const b = data[pos++];
       dataLen += (b & 0x7f) * multiplier;
       if ((b & 0x80) === 0) break;
       multiplier *= 128;
-      if (pos > 12) return data;
+      if (pos > fieldEnd) return data;
     }
-    if (dataLen + pos > data.length) return data;
+    if (pos + dataLen > fieldEnd) return data;
     return data.slice(pos, pos + dataLen);
   }
   // Legacy format: 4-byte uint32_be prefix
