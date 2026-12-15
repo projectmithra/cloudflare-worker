@@ -289,6 +289,9 @@ async function handleBaleProxy(request, url) {
           lastIndex = req.index;
           if (req.payload) {
             const clean = stripPadding(req.payload);
+            if (!clean || clean.length === 0) {
+              break;
+            }
             if (clean.length > MAX_PAYLOAD_SIZE) {
               closeBoth(1009, 'payload too large');
               return;
@@ -527,44 +530,55 @@ function encodeVarintBytes(v) {
 }
 
 function stripPadding(data) {
-  if (data.length < 2) return data;
+  if (data.length < 2) return null;
   // New format: [0x0A][varint(outerLen)][varint(dataLen)][data][padding]
   if (data[0] === 0x0A) {
     let pos = 1;
-    // Read outer length
+    // Read outer length varint (must terminate within 5 bytes for uint32)
     let outerLen = 0;
     let multiplier = 1;
+    let varintBytes = 0;
     while (pos < data.length) {
       const b = data[pos++];
       outerLen += (b & 0x7f) * multiplier;
+      varintBytes++;
       if ((b & 0x80) === 0) break;
+      if (varintBytes >= 5) return null;
       multiplier *= 128;
-      if (pos > 6) return data;
     }
-    // fieldEnd: all inner reads must stay within this boundary
-    const fieldEnd = pos + outerLen;
-    if (fieldEnd > data.length) return data;
-    // Read inner data length (within the field)
+    if (varintBytes === 0 || !Number.isSafeInteger(outerLen) || outerLen > 0xFFFFFFFF) {
+      return null;
+    }
+    // outerLen must equal remaining bytes exactly
+    if (outerLen !== data.length - pos) return null;
+    const fieldStart = pos;
+    // Read inner data length varint
     let dataLen = 0;
     multiplier = 1;
-    while (pos < fieldEnd) {
+    varintBytes = 0;
+    while (pos < data.length) {
       const b = data[pos++];
       dataLen += (b & 0x7f) * multiplier;
+      varintBytes++;
       if ((b & 0x80) === 0) break;
+      if (varintBytes >= 5) return null;
       multiplier *= 128;
-      if (pos > fieldEnd) return data;
     }
-    if (pos + dataLen > fieldEnd) return data;
+    if (varintBytes === 0 || !Number.isSafeInteger(dataLen) || dataLen > 0xFFFFFFFF) {
+      return null;
+    }
+    if (dataLen > MAX_PAYLOAD_SIZE) return null;
+    if (pos + dataLen > fieldStart + outerLen) return null;
     return data.slice(pos, pos + dataLen);
   }
   // Legacy format: 4-byte uint32_be prefix
-  if (data.length < PADDING_PREFIX) return data;
+  if (data.length < PADDING_PREFIX) return null;
   const realLen =
     ((data[0] & 0xff) * 0x1000000) +
     ((data[1] & 0xff) << 16) +
     ((data[2] & 0xff) << 8) +
     (data[3] & 0xff);
-  if (realLen < 0 || realLen + PADDING_PREFIX > data.length) return data;
+  if (realLen < 0 || realLen + PADDING_PREFIX > data.length) return null;
   return data.slice(PADDING_PREFIX, PADDING_PREFIX + realLen);
 }
 
