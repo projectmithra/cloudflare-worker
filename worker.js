@@ -500,48 +500,59 @@ function addPadding(data) {
   else targetSize = dataLen + Math.floor(Math.random() * 64);
   if (targetSize < dataLen) targetSize = dataLen;
 
-  // Encode length as protobuf tag+varint: [0x0A][varint(dataLen)]
-  // Tag 0x0A = field 1, wire type 2 (length-delimited).
-  const hdr = [0x0A];
-  let v = dataLen;
-  while (v > 0x7f) {
-    hdr.push((v & 0x7f) | 0x80);
-    v = v >>> 7;
-  }
-  hdr.push(v & 0x7f);
-  const hdrLen = hdr.length;
-
   const paddingLen = targetSize - dataLen;
-  const result = new Uint8Array(hdrLen + dataLen + paddingLen);
-
-  // Write protobuf header
-  for (let i = 0; i < hdrLen; i++) result[i] = hdr[i];
-  result.set(data, hdrLen);
-
-  // Fill padding with crypto-random bytes (traffic-analysis resistant)
+  // Inner payload: [varint(dataLen)][data][padding]
+  const dlv = encodeVarintBytes(dataLen);
+  const inner = new Uint8Array(dlv.length + dataLen + paddingLen);
+  inner.set(dlv, 0);
+  inner.set(data, dlv.length);
   if (paddingLen > 0) {
-    const paddingView = result.subarray(hdrLen + dataLen);
-    crypto.getRandomValues(paddingView);
+    crypto.getRandomValues(inner.subarray(dlv.length + dataLen));
   }
-  return result;
+  // Wrap as protobuf field 1: [0x0A][varint(innerLen)][inner]
+  // Entire payload including padding is inside the protobuf field.
+  const w = new PbWriter();
+  w.writeBytes(1, inner);
+  return w.finish();
+}
+
+function encodeVarintBytes(v) {
+  const bytes = [];
+  while (v > 0x7f) {
+    bytes.push((v & 0x7f) | 0x80);
+    v = Math.floor(v / 128);
+  }
+  bytes.push(v & 0x7f);
+  return new Uint8Array(bytes);
 }
 
 function stripPadding(data) {
   if (data.length < 2) return data;
-  // New format: 0x0A (protobuf tag field 1, wire type 2) + varint length
+  // New format: [0x0A][varint(outerLen)][varint(dataLen)][data][padding]
   if (data[0] === 0x0A) {
     let pos = 1;
-    let realLen = 0;
+    // Read outer length (skip past it)
+    let outerLen = 0;
     let multiplier = 1;
     while (pos < data.length) {
       const b = data[pos++];
-      realLen += (b & 0x7f) * multiplier;
+      outerLen += (b & 0x7f) * multiplier;
       if ((b & 0x80) === 0) break;
       multiplier *= 128;
-      if (pos > 6) return data; // varint too long
+      if (pos > 6) return data;
     }
-    if (realLen + pos > data.length) return data;
-    return data.slice(pos, pos + realLen);
+    // Read inner data length
+    let dataLen = 0;
+    multiplier = 1;
+    while (pos < data.length) {
+      const b = data[pos++];
+      dataLen += (b & 0x7f) * multiplier;
+      if ((b & 0x80) === 0) break;
+      multiplier *= 128;
+      if (pos > 12) return data;
+    }
+    if (dataLen + pos > data.length) return data;
+    return data.slice(pos, pos + dataLen);
   }
   // Legacy format: 4-byte uint32_be prefix
   if (data.length < PADDING_PREFIX) return data;
