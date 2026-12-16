@@ -289,9 +289,8 @@ async function handleBaleProxy(request, url) {
           lastIndex = req.index;
           if (req.payload) {
             const clean = stripPadding(req.payload);
-            if (!clean || clean.length === 0) {
-              break;
-            }
+            if (clean === null) break;
+            if (clean.length === 0) break;
             if (clean.length > MAX_PAYLOAD_SIZE) {
               closeBoth(1009, 'payload too large');
               return;
@@ -546,7 +545,7 @@ function stripPadding(data) {
       if (varintBytes >= 5) return null;
       multiplier *= 128;
     }
-    if (varintBytes === 0 || !Number.isSafeInteger(outerLen) || outerLen > 0xFFFFFFFF) {
+    if (varintBytes === 0 || (data[pos - 1] & 0x80) !== 0 || !Number.isSafeInteger(outerLen) || outerLen > 0xFFFFFFFF) {
       return null;
     }
     // outerLen must equal remaining bytes exactly
@@ -564,7 +563,7 @@ function stripPadding(data) {
       if (varintBytes >= 5) return null;
       multiplier *= 128;
     }
-    if (varintBytes === 0 || !Number.isSafeInteger(dataLen) || dataLen > 0xFFFFFFFF) {
+    if (varintBytes === 0 || (data[pos - 1] & 0x80) !== 0 || !Number.isSafeInteger(dataLen) || dataLen > 0xFFFFFFFF) {
       return null;
     }
     if (dataLen > MAX_PAYLOAD_SIZE) return null;
